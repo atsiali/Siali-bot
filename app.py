@@ -59,13 +59,13 @@ def classify_topic(text: str) -> str:
 
 
 def ask_siali(user_text: str) -> str:
-   config = types.GenerateContentConfig(
+    config = types.GenerateContentConfig(
         system_instruction=SIALI_SYSTEM_PROMPT,
         temperature=0.7,
         max_output_tokens=450,
     )
-   models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
-   reply = ""
+    models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    reply = ""
 
     for model_name in models:
         for delay in (0, 1, 2):
