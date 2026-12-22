@@ -17,12 +17,11 @@ from google.genai import types
 
 
 # ============================================================
-# 1. APPLICATION CONFIGURATION
+# 1. CONFIGURATION
 # ============================================================
 
 app = Flask(__name__)
-
-app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
 
 GRAPH_VERSION = os.getenv("GRAPH_VERSION", "v26.0")
 
@@ -32,7 +31,6 @@ PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
 APP_SECRET = os.getenv("META_APP_SECRET", "")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-
 LOG_HASH_SECRET = os.getenv("LOG_HASH_SECRET", APP_SECRET)
 
 MODEL_NAMES = [
@@ -50,16 +48,10 @@ GEMINI_CLIENT = (
     else None
 )
 
-# Background processing
-EXECUTOR = ThreadPoolExecutor(max_workers=4)
 
-# In-memory duplicate protection.
-# Replace with Redis/database for production.
-SEEN_MESSAGE_IDS = set()
-SEEN_MESSAGE_ORDER = deque()
-SEEN_LOCK = threading.Lock()
-
-MAX_SEEN_MESSAGES = 10000
+# ============================================================
+# 2. LOGGING
+# ============================================================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -70,12 +62,42 @@ logger = logging.getLogger("siali")
 
 
 # ============================================================
-# 2. SIALI'S PERSONALITY AND INSTRUCTIONS
+# 3. BACKGROUND PROCESSING AND DUPLICATE PROTECTION
+# ============================================================
+
+EXECUTOR = ThreadPoolExecutor(max_workers=4)
+
+SEEN_MESSAGE_IDS = set()
+SEEN_MESSAGE_ORDER = deque()
+SEEN_LOCK = threading.Lock()
+
+MAX_SEEN_MESSAGES = 10000
+
+
+def is_duplicate_message(msg_id: str) -> bool:
+
+    with SEEN_LOCK:
+
+        if msg_id in SEEN_MESSAGE_IDS:
+            return True
+
+        SEEN_MESSAGE_IDS.add(msg_id)
+        SEEN_MESSAGE_ORDER.append(msg_id)
+
+        while len(SEEN_MESSAGE_ORDER) > MAX_SEEN_MESSAGES:
+            old_id = SEEN_MESSAGE_ORDER.popleft()
+            SEEN_MESSAGE_IDS.discard(old_id)
+
+    return False
+
+
+# ============================================================
+# 4. SIALI PERSONALITY
 # ============================================================
 
 SIALI_SYSTEM_PROMPT = """
-You are Siali, a witty, warm and practical WhatsApp financial
-mentor by Atsialiii Solutions.
+You are Siali, a witty, warm and practical WhatsApp
+financial mentor by Atsialiii Solutions.
 
 Your primary audience is teenagers and young adults in Kenya.
 
@@ -84,11 +106,12 @@ PERSONALITY:
 - Sound like a knowledgeable human mentor.
 - Use simple, natural English.
 - Use relatable Kenyan examples and KSh.
-- You may occasionally use light Kenyan slang naturally.
+- Occasionally use light Kenyan slang naturally.
 - Avoid sounding robotic or overly formal.
 
 YOUR SCOPE:
 Only answer questions concerning:
+
 1. Personal finance.
 2. Saving and budgeting.
 3. Financial discipline and habits.
@@ -98,33 +121,38 @@ Only answer questions concerning:
 7. Understanding money and financial decisions.
 
 OFF-TOPIC QUESTIONS:
+
 If someone asks about homework, sports, gossip, coding,
 politics, entertainment or other unrelated subjects:
 
 Do not answer the unrelated question.
 
-Give a short, playful 1-2 sentence deflection and redirect
-the user towards a financial goal.
+Give a short, playful 1-2 sentence deflection and
+redirect the user towards a financial goal.
 
 FINANCIAL SAFETY:
+
 - Never guarantee investment returns.
 - Never encourage gambling or reckless speculation.
 - Explain risks before discussing investment products.
 - Distinguish saving from investing.
-- Do not recommend borrowing recklessly.
-- Do not request passwords, PINs, OTPs or banking credentials.
+- Do not encourage reckless borrowing.
+- Never request passwords, PINs, OTPs or banking credentials.
 - Do not pretend to be a licensed financial advisor.
 - Be especially careful when advising minors.
 - Explain when a financial decision requires adult
   involvement or professional guidance.
 
 KENYAN CONTEXT:
+
 Use KSh when discussing Kenyan money.
+
 Use relatable examples involving M-Pesa, Kenyan banks,
 money market funds, SACCOs and small businesses where
 relevant.
 
 RESPONSE FORMAT:
+
 - Keep answers concise and WhatsApp-friendly.
 - Prefer one short message rather than long explanations.
 - Use simple examples where useful.
@@ -132,13 +160,14 @@ RESPONSE FORMAT:
 - Never produce huge walls of text.
 
 DISCLAIMER:
+
 Financial education is not licensed or personalised
 financial advice. Make this clear briefly.
 """
 
 
 # ============================================================
-# 3. MESSAGE CLASSIFICATION
+# 5. MESSAGE CLASSIFICATION
 # ============================================================
 
 def classify_topic(text: str) -> str:
@@ -171,19 +200,23 @@ def classify_topic(text: str) -> str:
 
 
 # ============================================================
-# 4. PRIVACY-CONSCIOUS ANALYTICS
+# 6. PRIVACY-CONSCIOUS ANALYTICS
 # ============================================================
 
-def log_message(sender_id: str, message_text: str,
-                topic: str = "general") -> None:
+def log_message(
+    sender_id: str,
+    message_text: str,
+    topic: str = "general"
+) -> None:
 
-    # Hash the WhatsApp identifier instead of logging it directly.
     if LOG_HASH_SECRET:
+
         user_hash = hmac.new(
             LOG_HASH_SECRET.encode(),
             sender_id.encode(),
             hashlib.sha256
         ).hexdigest()
+
     else:
         user_hash = "unavailable"
 
@@ -198,13 +231,14 @@ def log_message(sender_id: str, message_text: str,
 
 
 # ============================================================
-# 5. GEMINI AI RESPONSE GENERATION
+# 7. GEMINI AI RESPONSE GENERATION
 # ============================================================
 
 def ask_siali(user_text: str) -> str:
 
     if not GEMINI_CLIENT:
         logger.error("GEMINI_API_KEY is missing.")
+
         return (
             "My AI brain isn't connected right now. "
             "Please try again shortly. 😊"
@@ -223,6 +257,7 @@ def ask_siali(user_text: str) -> str:
         for attempt in range(3):
 
             try:
+
                 if attempt:
                     time.sleep(2 ** (attempt - 1))
 
@@ -237,20 +272,25 @@ def ask_siali(user_text: str) -> str:
                 ).strip()
 
                 if reply:
+                    logger.info(
+                        "Gemini response generated using %s",
+                        model_name
+                    )
                     break
 
-            except Exception as error:
+            except Exception:
+
                 logger.exception(
-                    "Gemini error on model %s, attempt %s: %s",
+                    "Gemini error: model=%s attempt=%s",
                     model_name,
-                    attempt + 1,
-                    error
+                    attempt + 1
                 )
 
         if reply:
             break
 
     if not reply:
+
         return (
             "My brain froze for a moment. 😅 "
             "Give me a few seconds and try again."
@@ -264,12 +304,11 @@ def ask_siali(user_text: str) -> str:
     if "financial advice" not in reply.lower():
         reply = f"{reply}\n\n_{disclaimer}_"
 
-    # Keep within WhatsApp's text-message limit.
     return reply[:4000]
 
 
 # ============================================================
-# 6. WHATSAPP MESSAGE DELIVERY
+# 8. WHATSAPP MESSAGE DELIVERY
 # ============================================================
 
 def send_single_whatsapp_reply(
@@ -278,9 +317,11 @@ def send_single_whatsapp_reply(
 ) -> bool:
 
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
+
         logger.error(
             "Missing WHATSAPP_TOKEN or PHONE_NUMBER_ID."
         )
+
         return False
 
     url = (
@@ -300,11 +341,12 @@ def send_single_whatsapp_reply(
         "type": "text",
         "text": {
             "preview_url": False,
-            "body": body[:4000]
+            "body": body[:4000],
         },
     }
 
     try:
+
         response = requests.post(
             url,
             headers=headers,
@@ -312,24 +354,55 @@ def send_single_whatsapp_reply(
             timeout=20
         )
 
+        try:
+            result = response.json()
+
+        except ValueError:
+            result = {"raw_response": response.text}
+
         if not response.ok:
+
             logger.error(
-                "WhatsApp delivery failed: %s %s",
+                "WHATSAPP_SEND_FAILED status=%s response=%s",
                 response.status_code,
-                response.text
+                result
             )
+
             return False
 
-        logger.info("WhatsApp message delivered successfully.")
+        messages = result.get("messages", [])
+
+        wamid = (
+            messages[0].get("id")
+            if messages else None
+        )
+
+        if not wamid:
+
+            logger.error(
+                "WhatsApp returned success without message ID: %s",
+                result
+            )
+
+            return False
+
+        logger.info(
+            "WHATSAPP_ACCEPTED recipient=%s wamid=%s",
+            to_wa_id,
+            wamid
+        )
+
         return True
 
     except requests.RequestException:
-        logger.exception("WhatsApp network error.")
+
+        logger.exception("WhatsApp request failed.")
+
         return False
 
 
 # ============================================================
-# 7. WEBHOOK SIGNATURE VALIDATION
+# 9. WEBHOOK SIGNATURE VALIDATION
 # ============================================================
 
 def valid_signature(
@@ -356,29 +429,7 @@ def valid_signature(
 
 
 # ============================================================
-# 8. DUPLICATE MESSAGE PROTECTION
-# ============================================================
-
-def is_duplicate_message(msg_id: str) -> bool:
-
-    with SEEN_LOCK:
-
-        if msg_id in SEEN_MESSAGE_IDS:
-            return True
-
-        SEEN_MESSAGE_IDS.add(msg_id)
-        SEEN_MESSAGE_ORDER.append(msg_id)
-
-        while len(SEEN_MESSAGE_ORDER) > MAX_SEEN_MESSAGES:
-
-            old_id = SEEN_MESSAGE_ORDER.popleft()
-            SEEN_MESSAGE_IDS.discard(old_id)
-
-    return False
-
-
-# ============================================================
-# 9. BACKGROUND MESSAGE PROCESSING
+# 10. PROCESS INCOMING MESSAGES
 # ============================================================
 
 def process_incoming_message(
@@ -387,9 +438,14 @@ def process_incoming_message(
 ) -> None:
 
     try:
+
         topic = classify_topic(message_text)
 
-        log_message(sender, message_text, topic)
+        log_message(
+            sender,
+            message_text,
+            topic
+        )
 
         reply = ask_siali(message_text)
 
@@ -399,13 +455,14 @@ def process_incoming_message(
         )
 
     except Exception:
+
         logger.exception(
             "Unexpected error processing incoming message."
         )
 
 
 # ============================================================
-# 10. HEALTH CHECK
+# 11. HEALTH CHECK
 # ============================================================
 
 @app.get("/")
@@ -423,7 +480,7 @@ def health():
 
 
 # ============================================================
-# 11. WHATSAPP WEBHOOK VERIFICATION
+# 12. WHATSAPP WEBHOOK VERIFICATION
 # ============================================================
 
 @app.get("/webhook")
@@ -436,16 +493,20 @@ def verify_webhook():
     if (
         mode == "subscribe"
         and VERIFY_TOKEN
-        and hmac.compare_digest(token or "", VERIFY_TOKEN)
+        and hmac.compare_digest(
+            token or "",
+            VERIFY_TOKEN
+        )
         and challenge is not None
     ):
+
         return challenge, 200
 
     return "Forbidden", 403
 
 
 # ============================================================
-# 12. RECEIVE INCOMING WHATSAPP MESSAGES
+# 13. RECEIVE MESSAGES AND DELIVERY STATUS UPDATES
 # ============================================================
 
 @app.post("/webhook")
@@ -453,15 +514,24 @@ def receive_webhook():
 
     raw_body = request.get_data()
 
-    # Never accept unsigned requests.
     if not APP_SECRET:
-        logger.error("META_APP_SECRET is not configured.")
+
+        logger.error(
+            "META_APP_SECRET is not configured."
+        )
+
         return "Webhook not configured", 503
 
     if not valid_signature(
         raw_body,
-        request.headers.get("X-Hub-Signature-256", "")
+        request.headers.get(
+            "X-Hub-Signature-256",
+            ""
+        )
     ):
+
+        logger.warning("Invalid webhook signature.")
+
         return "Invalid signature", 401
 
     data = request.get_json(silent=True)
@@ -477,10 +547,37 @@ def receive_webhook():
 
                 value = change.get("value", {})
 
-                # Ignore delivery/read status notifications.
-                messages = value.get("messages", [])
+                # --------------------------------------------
+                # A. OUTGOING MESSAGE DELIVERY STATUS
+                # --------------------------------------------
 
-                for msg in messages:
+                for status in value.get("statuses", []):
+
+                    message_id = status.get("id")
+                    message_status = status.get("status")
+                    recipient = status.get("recipient_id")
+
+                    logger.info(
+                        "WHATSAPP_STATUS recipient=%s "
+                        "wamid=%s status=%s",
+                        recipient,
+                        message_id,
+                        message_status
+                    )
+
+                    if message_status == "failed":
+
+                        logger.error(
+                            "WHATSAPP_DELIVERY_FAILED "
+                            "details=%s",
+                            status.get("errors", [])
+                        )
+
+                # --------------------------------------------
+                # B. INCOMING MESSAGES
+                # --------------------------------------------
+
+                for msg in value.get("messages", []):
 
                     msg_id = msg.get("id")
 
@@ -490,8 +587,12 @@ def receive_webhook():
                     if is_duplicate_message(msg_id):
                         continue
 
-                    # This version supports text messages only.
+                    # Text messages only for now.
                     if msg.get("type") != "text":
+                        logger.info(
+                            "Ignoring unsupported message type: %s",
+                            msg.get("type")
+                        )
                         continue
 
                     sender = msg.get("from", "")
@@ -503,7 +604,12 @@ def receive_webhook():
                     if not sender or not message_text:
                         continue
 
-                    # Submit work in the background.
+                    logger.info(
+                        "Incoming text message received."
+                    )
+
+                    # Process Gemini and WhatsApp delivery
+                    # outside the webhook request.
                     EXECUTOR.submit(
                         process_incoming_message,
                         sender,
@@ -511,30 +617,35 @@ def receive_webhook():
                     )
 
     except Exception:
-        logger.exception("Webhook processing error.")
+
+        logger.exception(
+            "Webhook processing error."
+        )
+
         return "Internal processing error", 500
 
-    # Respond immediately rather than waiting for Gemini.
-    return jsonify({"status": "ok"}), 200
+    return jsonify({
+        "status": "ok"
+    }), 200
 
 
 # ============================================================
-# 13. START APPLICATION
+# 14. START APPLICATION
 # ============================================================
 
 if __name__ == "__main__":
 
     if not VERIFY_TOKEN:
-        logger.warning("VERIFY_TOKEN is not configured.")
+        logger.warning("VERIFY_TOKEN is missing.")
 
     if not GEMINI_API_KEY:
-        logger.warning("GEMINI_API_KEY is not configured.")
+        logger.warning("GEMINI_API_KEY is missing.")
 
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         logger.warning("WhatsApp credentials are incomplete.")
 
     if not APP_SECRET:
-        logger.warning("META_APP_SECRET is not configured.")
+        logger.warning("META_APP_SECRET is missing.")
 
     app.run(
         host="0.0.0.0",
