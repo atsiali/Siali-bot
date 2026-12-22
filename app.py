@@ -59,7 +59,7 @@ def classify_topic(text: str) -> str:
 
 
 def ask_siali(user_text: str) -> str:
-       config = types.GenerateContentConfig(
+   config = types.GenerateContentConfig(
         system_instruction=SIALI_SYSTEM_PROMPT,
         temperature=0.7,
         max_output_tokens=450,
