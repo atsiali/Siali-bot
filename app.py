@@ -64,20 +64,20 @@ def ask_siali(user_text: str) -> str:
         temperature=0.7,
         max_output_tokens=450,
     )
-    models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+models = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     reply = ""
 
     for model_name in models:
         for delay in (0, 1, 2):
             if delay:
-                time.sleep(delay)
+time.sleep(delay)
             try:
                 response = GEMINI_CLIENT.models.generate_content(
                     model=model_name,
                     contents=user_text,
                     config=config,
                 )
-                reply = (response.text or "").strip()
+                reply = (getattr(response, "text", None) or "").strip()
                 if reply:
                     break
             except Exception as e:
@@ -85,6 +85,8 @@ def ask_siali(user_text: str) -> str:
         if reply:
             break
 
+    if not reply:
+        reply = "I'm here, but the AI line is overloaded right now. Try again in a few seconds."
     return reply[:4000] if reply else "My brain froze for a sec—try asking again in a minute."
 def send_single_whatsapp_reply(to_wa_id: str, body: str) -> None:
     # SINGLE-BUBBLE RULE: always send 1 message per reply to protect free monthly quota.
