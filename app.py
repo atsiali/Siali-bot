@@ -86,7 +86,6 @@ def ask_siali(user_text: str) -> str:
             break
 
     return reply[:4000] if reply else "My brain froze for a sec—try asking again in a minute."
-
 def send_single_whatsapp_reply(to_wa_id: str, body: str) -> None:
     # SINGLE-BUBBLE RULE: always send 1 message per reply to protect free monthly quota.
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
